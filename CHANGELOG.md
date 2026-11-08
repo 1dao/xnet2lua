@@ -8,7 +8,7 @@
 
 - 独立 UDP 数据报层 `xudp.c/.h` 和 Lua 绑定：`xnet.udp_bind`、`sendto`、`sockname`、关闭及统计接口。支持数值 IPv4、端口 0、来源地址、二进制和空数据报；按预算循环收包，超限报文整包丢弃，回调内关闭及线程退出时释放资源。
 - Lua UDP 通知与会话框架：每会话仅一份当前可靠数据，通过 Ping/Pong 确认、退避重发和去重；Ping 实际发送后顺延空闲心跳。客户端 RPC 串行发起，后续调用缓存，支持延迟接纳确认、同会话请求去重、结果缓存与查询；MOVE 合并最新快照，暂停走可靠通知并过滤过期运动版本。编解码、压缩及认证加密通过回调接入；当前功能模拟不包含真实密码套件、密钥建立、切网迁移或重启恢复。
-- UDP 示例：`demo/xudp_main.lua` 验证基础回显；`demo/xudp_protocol_main.lua` 使用一个共享服务端 UDP socket、两个工作线程和四个独立会话，模拟请求、Ping、Pong 丢失，验证 RPC 串行、技能去重、通知、结果查询和移动暂停。协议 demo 显式使用本地 token 和明文模拟模式。
+- UDP 示例：`demo/xudp_main.lua` 验证基础回显；`demo/xudp_protocol_main.lua` 使用一个共享服务端 UDP socket、两个工作线程和四个独立会话，模拟请求、Ping、Pong 丢失，验证 RPC 串行、技能去重、通知、结果查询和移动暂停。支持独立 server/client 模式、目标地址/端口、模拟丢包开关及限时退出；分机运行必须显式指定相同的测试凭证前缀，仍使用明文功能模拟。
 - `xproc` 支持 Windows：子进程使用匿名管道作为 stdin/stdout/stderr，经转发线程桥接到本机回环 socket，调用方仍用 `xnet.attach` 读写，接口与 POSIX 一致。只继承三个管道句柄；子进程置于 Job 对象，`xproc.kill` 结束整个进程树并报告 143 / 137。按合并后环境的 PATH 查找 `.exe`/`.com`；`.bat`/`.cmd` 需经 `cmd.exe /d /c` 运行。参数、路径与环境变量按 UTF-8 转为宽字符调用 Win32 W 接口，中文路径与参数不受系统代码页影响。
 - `xsock_socketpair`：跨平台连接的 socket 对。POSIX 为 `socketpair(AF_UNIX)` 并设置 close-on-exec；Windows 为本机回环 TCP，校验接受的对端、不可继承、关闭 Nagle。两端保持阻塞，由调用方决定是否非阻塞。
 - `xutils.to_utf8`：校验 UTF-8（含 BOM），并用系统能力将 GBK 严格转为 UTF-8，不内置映射表。Windows 使用代码页 936，Linux/macOS 使用 iconv，iOS 使用 CoreFoundation，Android 使用 JNI CharsetDecoder（宿主需调用一次 `xutils_android_init`）。

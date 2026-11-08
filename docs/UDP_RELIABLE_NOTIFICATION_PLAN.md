@@ -749,3 +749,38 @@ make run-lua WITH_UDP=1 SCRIPT=demo/xudp_protocol_main.lua
 - [x] 多 worker 修正：Windows MinGW 连续 5 次、Linux ASan/LeakSanitizer 运行通过，均为 2 个 worker 各持有 2 个独立会话；验证固定归属、跨会话 RPC ID 隔离、回包及发送回执归属、丢包重试与资源释放。默认关闭 runner 明确跳过，未改变默认构建产物；本次未重跑多 worker 的 LuaJIT/macOS 验收。
 
 尚未交付：真实密码套件/密钥建立、实际登录系统、新路径认证与切网恢复、跨入口转发/归属迁移、游戏完整技能系统及生产压测；崩溃/重启持久化和 xjs 首版不纳入。
+
+### 15.7 独立服务端/客户端与跨网验证
+
+`demo/xudp_protocol_main.lua` 默认仍运行 loopback；新增 `UDP_MODE=server/client` 支持分机测试。先用 `WITH_UDP=1` 或 `build.bat udp` 构建 runner，在各自主机的项目根目录启动：
+
+```sh
+# Linux 服务端；将 SAME_RANDOM_RUN_ID 换成此次测试生成的随机前缀。
+bin/xnet demo/xudp_protocol_main.lua UDP_MODE=server UDP_PORT=51216 UDP_PREFIX=SAME_RANDOM_RUN_ID UDP_DROP=0 LOG_FILE=0
+```
+
+```bat
+rem Windows 客户端；使用相同随机前缀，将 SERVER_IP 换成数值 IPv4 地址。
+bin\xnet.exe demo/xudp_protocol_main.lua UDP_MODE=client UDP_HOST=SERVER_IP UDP_PORT=51216 UDP_PREFIX=SAME_RANDOM_RUN_ID UDP_DROP=0 LOG_FILE=0
+```
+
+- 服务端绑定 `0.0.0.0:UDP_PORT`，始终只有一个 UDP socket，主线程将四个预设会话轮询分发到两个 worker。首个合法 HELLO 固定来源 IP/端口；后续报文和发送回执保持会话归属。
+- 客户端创建四个独立 socket，会话标识为 `UDP_PREFIX-1..4`。双方必须显式配置相同前缀（1..100 字节），也支持通过环境变量传入；分机模式拒绝默认 loopback 前缀。前缀只是明文模拟凭证，不代表真实身份认证或地址挑战。
+- 双方使用 `UDP_DROP=0` 跑正常链路，改成 `UDP_DROP=1`（默认值）跑每会话首次 RPC_REQUEST、PING、PONG 主动丢失。此开关模拟的丢包不代表公网实际丢包率。
+- 每个会话的 RPC #1 异步执行技能，#2 在客户端排队查询状态；收到两次结果、两条通知、MOVE v12 和空心跳后，再发送 #3 finish。服务端等待终态结果获得 Pong 且可靠队列清空后退出；客户端保留 3 秒处理最终 Pong 重试。双方检查技能仅执行一次，独立余额为 89/88/87/86，并恢复各自 fd 注册基线。
+- 网络模式使用较宽的重试/查询参数、1500ms 异步业务延迟和持续 MOVE v12 快照。旧暂停先到达时允许正常应用，后续 MOVE 恢复最新状态；只有 loopback 用例强制断言旧暂停被过滤。
+- `UDP_DURATION_MS` 控制限时退出，分机默认 60000ms、loopback 默认 10000ms，可配置整数 1000..300000ms。`UDP_SCRIPT` 指定 worker 加载的同一 demo 路径，默认 `demo/xudp_protocol_main.lua`；用于隔离测试脚本时也需设置它。脚本仍从项目根目录加载公共 Lua 模块。
+- 云安全组及中间链路必须允许 **UDP** 入站；TCP 端口可达不能证明 UDP 可达。demo 是四会话自动结束的功能测试，不是常驻服务或生产部署入口。
+
+2026-11-08 验证记录：
+
+| 验证 | 实际结果 |
+| --- | --- |
+| Windows MinGW 默认 loopback | 通过；含新增 finish RPC 的三次结果顺序及多 worker 资源清理 |
+| Windows MinGW 独立 server/client 双进程，正常及主动丢包 | 两轮均通过；每轮 4 会话、2 worker、技能去重、RPC 串行/查询、通知、MOVE 和空心跳 |
+| Linux ASan/LeakSanitizer 更新后的 loopback | 通过，未报告内存或泄漏错误 |
+| 远端 Linux 隔离构建及 loopback | 通过；启用 UDP，关闭 HTTP/HTTPS/rpmalloc，使用独立产物，未替换现有服务 |
+| Windows 本机客户端 → 远端 Linux，51216/UDP | 未通过：客户端及服务端均限时退出，服务端未建立任何测试会话 |
+| 51215/51216/51217 UDP 路径诊断 | 每端口发送 6 个探测包，服务器 AF_PACKET 抓包均为 0；抓包程序本机正向对照捕获到 1 包。主机防火墙未见 UDP 拦截，尚需确认云安全组或本机出口/中间链路 |
+
+公网验证暂时受链路阻塞，不能计为跨网/NAT 验收通过；尚未执行公网主动丢包轮次。测试服务已限时退出并释放 UDP 端口，现有 TCP 服务未替换或重启。
