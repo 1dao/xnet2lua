@@ -681,7 +681,7 @@ CI 已增加 Linux/macOS/Windows 的 UDP 启用项及 Linux LuaJIT 启用项，�
 
 Make/MSVC 测试入口设置 `XNET_TEST_WITH_UDP`，绑定测试将实际接口状态与预期构建开关直接比较，防止把“关闭构建误用旧的启用 runner”当作正常通过。
 
-以上为前两阶段的验证快照。第三阶段的本地模拟与新增验证记录见下文；真实跨网/NAT/压测、真实密码实现、游戏接入、新路径验证和迁移均未计为通过。
+以上为前两阶段的验证快照。第三阶段的本地模拟与后续跨网验证记录见下文；生产压测、真实密码实现、游戏接入、新路径验证和迁移均未计为通过。
 
 
 ### 15.5 第三阶段接口与功能模拟
@@ -756,12 +756,12 @@ make run-lua WITH_UDP=1 SCRIPT=demo/xudp_protocol_main.lua
 
 ```sh
 # Linux 服务端；将 SAME_RANDOM_RUN_ID 换成此次测试生成的随机前缀。
-bin/xnet demo/xudp_protocol_main.lua UDP_MODE=server UDP_PORT=51216 UDP_PREFIX=SAME_RANDOM_RUN_ID UDP_DROP=0 LOG_FILE=0
+bin/xnet demo/xudp_protocol_main.lua UDP_MODE=server UDP_PORT=52230 UDP_PREFIX=SAME_RANDOM_RUN_ID UDP_DROP=0 LOG_FILE=0
 ```
 
 ```bat
 rem Windows 客户端；使用相同随机前缀，将 SERVER_IP 换成数值 IPv4 地址。
-bin\xnet.exe demo/xudp_protocol_main.lua UDP_MODE=client UDP_HOST=SERVER_IP UDP_PORT=51216 UDP_PREFIX=SAME_RANDOM_RUN_ID UDP_DROP=0 LOG_FILE=0
+bin\xnet.exe demo/xudp_protocol_main.lua UDP_MODE=client UDP_HOST=SERVER_IP UDP_PORT=52230 UDP_PREFIX=SAME_RANDOM_RUN_ID UDP_DROP=0 LOG_FILE=0
 ```
 
 - 服务端绑定 `0.0.0.0:UDP_PORT`，始终只有一个 UDP socket，主线程将四个预设会话轮询分发到两个 worker。首个合法 HELLO 固定来源 IP/端口；后续报文和发送回执保持会话归属。
@@ -781,6 +781,8 @@ bin\xnet.exe demo/xudp_protocol_main.lua UDP_MODE=client UDP_HOST=SERVER_IP UDP_
 | Linux ASan/LeakSanitizer 更新后的 loopback | 通过，未报告内存或泄漏错误 |
 | 远端 Linux 隔离构建及 loopback | 通过；启用 UDP，关闭 HTTP/HTTPS/rpmalloc，使用独立产物，未替换现有服务 |
 | Windows 本机客户端 → 远端 Linux，51216/UDP | 未通过：客户端及服务端均限时退出，服务端未建立任何测试会话 |
-| 51215/51216/51217 UDP 路径诊断 | 每端口发送 6 个探测包，服务器 AF_PACKET 抓包均为 0；抓包程序本机正向对照捕获到 1 包。主机防火墙未见 UDP 拦截，尚需确认云安全组或本机出口/中间链路 |
+| 51215/51216/51217 UDP 路径诊断 | 每端口发送 6 个探测包，服务器 AF_PACKET 抓包均为 0；抓包程序本机正向对照捕获到 1 包。主机防火墙未见 UDP 拦截，用户随后确认这些端口当时仅放行 TCP |
+| Windows 本机客户端 → 远端 Linux，52230/UDP，`UDP_DROP=0` | 通过：放行新 UDP 端口后，双方退出码均为 0；1 个共享服务端 socket、2 个 worker 各持有 2 个独立会话；4 个客户端分别收到按序的 RPC #1/#2/#3 结果、两条通知、MOVE v12 和空心跳，技能各执行一次、余额 89/88/87/86 |
+| 同一公网链路，52230/UDP，`UDP_DROP=1` | 通过：每会话首次 RPC_REQUEST、PING、PONG 均实际主动丢弃，日志包含 PING 重试；RPC 查询、技能去重、串行结果、Notify、MOVE、固定 worker 归属与实际发送回执检查通过，双方退出码均为 0 |
 
-公网验证暂时受链路阻塞，不能计为跨网/NAT 验收通过；尚未执行公网主动丢包轮次。测试服务已限时退出并释放 UDP 端口，现有 TCP 服务未替换或重启。
+此前阻塞来自测试端口未放行 UDP；新增 52230/UDP 后，正常及主动丢包两轮基础跨网功能验证均已通过。本次仅覆盖当前固定来源地址的公网/NAT 链路，不代表不同 NAT 环境、切网恢复、安全部署或生产压力验收。双方 fd 注册恢复基线，测试服务正常退出并释放 52230/UDP；现有 TCP 服务未替换或重启，服务器工作区未修改，默认 UDP 关闭产物保持不变。

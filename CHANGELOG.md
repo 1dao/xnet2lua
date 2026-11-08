@@ -20,6 +20,7 @@
 ### 变更
 
 - UDP 协议 demo 由主线程轮询分配会话并记录固定 worker 归属；数据报、回包和实际发送回执均按会话路由。非 `xthread.MAIN` 的线程运行 worker 分支，工作线程列表仅用于创建和分配。主线程确认实际 `sendto` 结果后，才更新可靠轮次的发送状态和心跳期限。
+- UDP 分机 demo 已完成 Windows 客户端到 Linux 服务端的公网功能验证，覆盖正常链路和每会话首次 RPC_REQUEST/PING/PONG 主动丢失；两轮均通过四会话、双 worker 的串行 RPC、技能去重、通知、MOVE 和资源释放检查。运行示例使用显式放行的 UDP 端口，保留未放行 UDP 时的诊断记录。
 - xthread 唤醒通道与 xproc 数据通道统一使用 `xsock_socketpair`，删除各自的实现。Windows 上唤醒 socket 不再被 `os.execute`/`popen` 子进程继承，并关闭 Nagle。
 - 本项目文本文件统一为 LF，新增 `.gitattributes`；`3rd/` 下的第三方代码保持上游原样。
 - `tests/lua/xproc_pipe_test.lua` 改为跨平台，新增行请求/响应往返、进程树结束与批处理拒绝用例。
