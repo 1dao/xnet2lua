@@ -230,12 +230,12 @@ mremap(void* old_address, size_t old_size, size_t new_size, int flags, ...);
 #define SMALL_BLOCK_SIZE_LIMIT (4 * 1024)
 #define MEDIUM_SMALL_BLOCK_SIZE_LIMIT (32 * 1024)
 #define MEDIUM_LARGE_BLOCK_SIZE_LIMIT (256 * 1024)
-#define LARGE_BLOCK_SIZE_LIMIT (2 * 1024 * 1024)
+#define LARGE_BLOCK_SIZE_LIMIT (512 * 1024)
 
 #define SMALL_SIZE_CLASS_COUNT 73
 #define MEDIUM_SMALL_SIZE_CLASS_COUNT 12
 #define MEDIUM_LARGE_SIZE_CLASS_COUNT 12
-#define LARGE_SIZE_CLASS_COUNT 12
+#define LARGE_SIZE_CLASS_COUNT 4
 #define SIZE_CLASS_COUNT \
 	(SMALL_SIZE_CLASS_COUNT + MEDIUM_SMALL_SIZE_CLASS_COUNT + MEDIUM_LARGE_SIZE_CLASS_COUNT + LARGE_SIZE_CLASS_COUNT)
 
@@ -245,14 +245,14 @@ mremap(void* old_address, size_t old_size, size_t new_size, int flags, ...);
 #define MEDIUM_SMALL_PAGE_SIZE_SHIFT 20
 #define MEDIUM_SMALL_PAGE_SIZE (1 << MEDIUM_SMALL_PAGE_SIZE_SHIFT)
 #define MEDIUM_SMALL_PAGE_MASK (~((uintptr_t)MEDIUM_SMALL_PAGE_SIZE - 1))
-#define MEDIUM_LARGE_PAGE_SIZE_SHIFT 22
+#define MEDIUM_LARGE_PAGE_SIZE_SHIFT 20
 #define MEDIUM_LARGE_PAGE_SIZE (1 << MEDIUM_LARGE_PAGE_SIZE_SHIFT)
 #define MEDIUM_LARGE_PAGE_MASK (~((uintptr_t)MEDIUM_LARGE_PAGE_SIZE - 1))
-#define LARGE_PAGE_SIZE_SHIFT 24
+#define LARGE_PAGE_SIZE_SHIFT 21
 #define LARGE_PAGE_SIZE (1 << LARGE_PAGE_SIZE_SHIFT)
 #define LARGE_PAGE_MASK (~((uintptr_t)LARGE_PAGE_SIZE - 1))
 
-#define SPAN_SIZE (256 * 1024 * 1024)
+#define SPAN_SIZE (16 * 1024 * 1024)
 #define SPAN_MASK (~((uintptr_t)(SPAN_SIZE - 1)))
 
 //! A span is divided in slots of the small page size. The slot table at the start of the span maps each slot to
@@ -270,13 +270,19 @@ mremap(void* old_address, size_t old_size, size_t new_size, int flags, ...);
 #define SPAN_PAGE_ARRAY_OFFSET SPAN_SLOT_TABLE_SIZE
 //! The slot table and page structures of a span of small pages cover its first pages, which are not used
 #define SPAN_SMALL_METADATA_SIZE (SPAN_PAGE_ARRAY_OFFSET + ((SPAN_SIZE / SMALL_PAGE_SIZE) * PAGE_HEADER_SIZE))
-#define SPAN_SMALL_FIRST_PAGE ((SPAN_SMALL_METADATA_SIZE + (SMALL_PAGE_SIZE - 1)) / SMALL_PAGE_SIZE)
+#define SPAN_SMALL_METADATA_PAGES ((SPAN_SMALL_METADATA_SIZE + (SMALL_PAGE_SIZE - 1)) / SMALL_PAGE_SIZE)
+//! The span header also overlays the first slot entries even in a smaller span.
+#define SPAN_HEADER_SLOTS (SPAN_HEADER_SIZE >> SPAN_SLOT_ENTRY_SHIFT)
+#define SPAN_SMALL_FIRST_PAGE \
+	((SPAN_SMALL_METADATA_PAGES > SPAN_HEADER_SLOTS) ? SPAN_SMALL_METADATA_PAGES : SPAN_HEADER_SLOTS)
 //! Spans of larger pages keep the metadata in the first page, which is not used
 #define SPAN_FIRST_PAGE 1
 //! Metadata of spans committing pages on demand is committed in chunks of this size, the slot table and the
 //  first chunk of page structures when the span is mapped
 #define SPAN_METADATA_COMMIT_CHUNK (64 * 1024)
-#define SPAN_METADATA_COMMIT_INITIAL (SPAN_PAGE_ARRAY_OFFSET + SPAN_METADATA_COMMIT_CHUNK)
+#define SPAN_METADATA_COMMIT_INITIAL \
+	(((SPAN_PAGE_ARRAY_OFFSET + SPAN_METADATA_COMMIT_CHUNK - 1) & ~(SPAN_METADATA_COMMIT_CHUNK - 1)) + \
+	 SPAN_METADATA_COMMIT_CHUNK)
 
 #if ENABLE_VALIDATE_ARGS
 //! Maximum allocation size to avoid integer overflow
@@ -574,8 +580,9 @@ test_full_free_delay(void) {
 
 #if defined(__GNUC__) || defined(__clang__)
 
-#define EXPECTED(x) __builtin_expect((x), 1)
-#define UNEXPECTED(x) __builtin_expect((x), 0)
+// GCC's hint takes a long, which is narrower than the remote-free token on Windows.
+#define EXPECTED(x) __builtin_expect(!!(x), 1)
+#define UNEXPECTED(x) __builtin_expect(!!(x), 0)
 //! Align the hot entry points to a cache line. Unrelated code changes otherwise move them across fetch block
 //  boundaries, which changes the speed of tight allocation loops by up to 12%
 #define ENTRY_ALIGNED __attribute__((aligned(64)))
@@ -638,8 +645,8 @@ typedef struct size_class_t size_class_t;
 typedef enum page_type_t {
 	PAGE_SMALL,         // 64KiB
 	PAGE_MEDIUM_SMALL,  // 1MiB
-	PAGE_MEDIUM_LARGE,  // 4MiB
-	PAGE_LARGE,         // 16MiB
+	PAGE_MEDIUM_LARGE,  // 1MiB
+	PAGE_LARGE,         // 2MiB
 	PAGE_HUGE
 } page_type_t;
 
@@ -828,8 +835,6 @@ struct heap_t {
 	uint32_t id;
 	//! Finalization state flag
 	uint32_t finalize;
-	//! Set when the heap was released without being trimmed, the thread adopting it trims it first
-	uint32_t release_trim;
 	//! Set while the heap is in the queue of released heaps with its pages handed to the orphan lists, written
 	//  under the heap lock
 	atomic_uint orphaned;
@@ -874,11 +879,11 @@ _Static_assert((SPAN_PAGE_ARRAY_OFFSET + ((SPAN_SIZE / MEDIUM_SMALL_PAGE_SIZE) *
 _Static_assert((RPMALLOC_MAX_ALIGNMENT <= (SPAN_HEAD_SLOT_COUNT << SPAN_SLOT_SHIFT)),
                "Huge block span head slots do not cover the largest alignment");
 _Static_assert(HUGE_HEADER_SIZE <= (SPAN_HEAD_SLOT_COUNT << SPAN_SLOT_SHIFT), "Huge block span header too large");
-_Static_assert(((SMALL_PAGE_SIZE >> SPAN_SLOT_SHIFT) == 1) &&
-                   ((MEDIUM_SMALL_PAGE_SIZE >> SPAN_SLOT_SHIFT) == (1 << (2 + (2 * PAGE_MEDIUM_SMALL)))) &&
-                   ((MEDIUM_LARGE_PAGE_SIZE >> SPAN_SLOT_SHIFT) == (1 << (2 + (2 * PAGE_MEDIUM_LARGE)))) &&
-                   ((LARGE_PAGE_SIZE >> SPAN_SLOT_SHIFT) == (1 << (2 + (2 * PAGE_LARGE)))),
-               "Slot count per page does not match page_set_key");
+_Static_assert(MEDIUM_LARGE_PAGE_SIZE >= 2 * MEDIUM_LARGE_BLOCK_SIZE_LIMIT, "Invalid medium-large page size");
+_Static_assert(LARGE_PAGE_SIZE >= 2 * LARGE_BLOCK_SIZE_LIMIT, "Invalid large page size");
+_Static_assert(SPAN_SIZE / SMALL_PAGE_SIZE > SPAN_SMALL_FIRST_PAGE &&
+                   SPAN_SIZE / LARGE_PAGE_SIZE > SPAN_FIRST_PAGE,
+               "Span metadata leaves no data pages");
 _Static_assert(sizeof(heap_t) <= 4096, "Invalid heap size");
 _Static_assert(offsetof(heap_t, local_free) == HEAP_ALIGNMENT, "Remotely accessed heap fields must fill one line");
 
@@ -956,8 +961,7 @@ static const size_class_t global_size_class[SIZE_CLASS_COUNT] = {
     MSCLASS(640),   MSCLASS(768),   MSCLASS(896),   MSCLASS(1024),  MSCLASS(1280),  MSCLASS(1536),  MSCLASS(1792),
     MSCLASS(2048),  MLCLASS(2560),  MLCLASS(3072),  MLCLASS(3584),  MLCLASS(4096),  MLCLASS(5120),  MLCLASS(6144),
     MLCLASS(7168),  MLCLASS(8192),  MLCLASS(10240), MLCLASS(12288), MLCLASS(14336), MLCLASS(16384), LCLASS(20480),
-    LCLASS(24576),  LCLASS(28672),  LCLASS(32768),  LCLASS(40960),  LCLASS(49152),  LCLASS(57344),  LCLASS(65536),
-    LCLASS(81920),  LCLASS(98304),  LCLASS(114688), LCLASS(131072)};
+    LCLASS(24576),  LCLASS(28672),  LCLASS(LARGE_BLOCK_SIZE_LIMIT / SMALL_GRANULARITY)};
 
 #ifndef PAGE_FULL_RETAIN
 //! Number of pages without free blocks a refill moves to the back of the available list before
@@ -1149,9 +1153,6 @@ static _Thread_local thread_context_t global_thread TLS_MODEL = {&global_heap_fa
 static heap_t*
 heap_allocate(int first_class);
 
-static void
-heap_release_free_pages(heap_t* heap);
-
 static NOINLINE void
 heap_collect_pending_pages(heap_t* heap);
 
@@ -1170,7 +1171,7 @@ page_orphan_empty_add(page_t* page);
 static void
 page_orphan_sweep(uint64_t now);
 
-static inline int
+static inline void
 heap_make_free_page_available(heap_t* heap, uint32_t size_class, page_t* page);
 
 #ifndef HEAP_ORPHAN_DELAY_MS
@@ -1730,8 +1731,7 @@ page_key(heap_t* heap) {
 	return (uintptr_t)heap | 1;
 }
 
-//! Set the fast free key in the slot table entries of every slot of the page. A small page has a single slot,
-//  the larger page types 16, 64 and 256
+//! Set the fast free key in the slot table entries of every slot of a regular page.
 static inline void
 page_set_key(page_t* page, uintptr_t key) {
 	page_slot_t* slot = block_get_slot(page->block_start);
@@ -1739,7 +1739,7 @@ page_set_key(page_t* page, uintptr_t key) {
 		atomic_store_explicit(&slot->key, key, memory_order_relaxed);
 		return;
 	}
-	uint32_t slot_count = 1U << (2 + (2 * (uint32_t)page->page_type));
+	uint32_t slot_count = global_page_units[page->page_type];
 	for (uint32_t islot = 0; islot < slot_count; ++islot)
 		atomic_store_explicit(&slot[islot].key, key, memory_order_relaxed);
 }
@@ -1776,8 +1776,7 @@ page_block(page_t* page, uint32_t block_index) {
 	return pointer_offset(page->block_start, page->block_size * block_index);
 }
 
-//! Byte offset of a block from the start of the first block of its page. Pages are at most LARGE_PAGE_SIZE
-//  (16MiB), so the offset always fits in 32 bits.
+//! Byte offset of a block from the start of the first block of its page.
 static inline uint32_t
 page_block_offset(page_t* page, block_t* block) {
 	return (uint32_t)pointer_diff(block, page->block_start);
@@ -1846,7 +1845,8 @@ page_decommit_memory_pages(page_t* page) {
 }
 
 static inline int
-page_commit_memory_pages(page_t* page) {
+page_commit_memory_pages(heap_t* heap, page_t* page) {
+	(void)heap;
 	if (!page->is_decommitted)
 		return 0;
 	size_t page_size = page_get_size(page);
@@ -1855,8 +1855,7 @@ page_commit_memory_pages(page_t* page) {
 	page->is_decommitted = 0;
 #if ENABLE_DECOMMIT
 #if RPMALLOC_HEAP_STATISTICS
-	if (page->heap)
-		page->heap->stats.committed_size += page_size;
+	heap->stats.committed_size += page_size;
 #endif
 #if OS_DECOMMIT_ZEROES
 	// All of the page memory was decommitted, so the OS zero fills it when recommitted - take advantage in
@@ -2511,7 +2510,8 @@ span_allocate_page(span_t* span) {
 //! again as committed slack, within the room left under the budget, the tail beyond is decommitted. The span page
 //! count holds the committed pages, the page request the usable size and the mapped size the address range.
 #ifndef HUGE_CACHE_SLOT_COUNT
-#define HUGE_CACHE_SLOT_COUNT 32
+// Release burst allocations directly instead of keeping them committed.
+#define HUGE_CACHE_SLOT_COUNT 0
 #endif
 #ifndef HUGE_CACHE_HEADROOM_PERCENT
 #define HUGE_CACHE_HEADROOM_PERCENT 20
@@ -3218,10 +3218,6 @@ heap_allocate_new(int first_class) {
 				global_heap_orphan_cursor = 0;
 			atomic_store_explicit(&heap->orphaned, 0, memory_order_relaxed);
 			heap_lock_release();
-			if (heap->release_trim) {
-				heap->release_trim = 0;
-				heap_release_free_pages(heap);
-			}
 			// A released first class heap becomes a thread heap, the first class heap functions must not be
 			// called on it once released, so cross-thread frees into its pages can be chained, into the pages
 			// it already has once they are initialized again for a size class
@@ -3709,12 +3705,17 @@ heap_take_orphan_empty_page(heap_t* heap, uint32_t page_type, uint32_t size_clas
 	page_orphan_lock_release();
 	if (!page)
 		return 0;
+	const int recommit = page->is_decommitted;
+	if (recommit && page_commit_memory_pages(heap, page) != 0) {
+		page->next = 0;
+		page_orphan_empty_add(page);
+		return 0;
+	}
 #if RPMALLOC_HEAP_STATISTICS && ENABLE_DECOMMIT
-	if (!page->is_decommitted)
+	if (!recommit)
 		heap->stats.committed_size += page_get_size(page);
 #endif
-	if (heap_make_free_page_available(heap, size_class, page) != 0)
-		return 0;
+	heap_make_free_page_available(heap, size_class, page);
 	return page;
 }
 
@@ -3876,17 +3877,12 @@ heap_take_orphan_page(heap_t* heap, uint32_t size_class) {
 	return page;
 }
 
-//! Trims the memory a released heap holds for reuse. Until another thread adopts the heap nothing
-//  reuses that memory or runs the decommit window, so a heap that many short lived threads pass along
-//  would otherwise keep it all. The empty medium-large and large pages kept as the last available
-//  page of their size class are retired, and free pages of those types are decommitted down to below
-//  the overflow threshold. Small and medium-small pages are cheap to keep and costly to fault back in,
-//  they are left to the decommit window, which keeps running across heap owners
+//! Retire empty available pages and decommit free pages before putting the heap in the reuse queue.
 static void
 heap_release_free_pages(heap_t* heap) {
 	for (uint32_t iclass = 0; iclass < SIZE_CLASS_COUNT; ++iclass) {
 		page_t* page = heap->page_available[iclass];
-		if (!page || page->next || page->block_used || (page->page_type < PAGE_MEDIUM_LARGE) ||
+		if (!page || page->next || page->block_used ||
 		    (atomic_load_explicit(&page->thread_free, memory_order_relaxed) & THREAD_FREE_QUEUED))
 			continue;
 		heap->page_available[iclass] = 0;
@@ -3898,35 +3894,27 @@ heap_release_free_pages(heap_t* heap) {
 			heap->page_free_tail[page->page_type] = page;
 		++heap->page_free_commit_count[page->page_type];
 	}
-	for (uint32_t itype = PAGE_MEDIUM_LARGE; itype <= PAGE_LARGE; ++itype) {
+	for (uint32_t itype = PAGE_SMALL; itype <= PAGE_LARGE; ++itype) {
 		heap->page_free_overflow_ms[itype] = 0;
-		if (heap->page_free_commit_count[itype] >= global_page_free_overflow[itype])
-			heap_page_free_decommit(heap, itype, global_page_free_overflow[itype] - 1);
+		if (heap->page_free_commit_count[itype] && (global_page_free_overflow[itype] != 0xFFFFFFFFU))
+			heap_page_free_decommit(heap, itype, 0);
 	}
 }
 
 //! Releases a heap, by its exiting thread or as a first class heap, for reuse by another thread.
-//  With other heaps already queued the heap is likely to stay unused for a while and is trimmed
-//  right away. With the queue empty a thread is likely to adopt it shortly, so the trim is left to
-//  the adopter rather than delaying the release while threads wait for a heap
 static void
 heap_release_trim(heap_t* heap) {
 #if HUGE_CACHE_SLOT_COUNT
 	huge_cache_collect(monotonic_time_ms());
 #endif
+	heap_collect_thread_free(heap);
 	if (atomic_load_explicit(&heap->page_pending, memory_order_relaxed))
 		heap_collect_pending_pages(heap);
-	heap_lock_acquire();
-	int queued = (global_heap_queue != 0);
-	heap_lock_release();
-	if (queued)
-		heap_release_free_pages(heap);
-	else
-		heap->release_trim = 1;
+	heap_release_free_pages(heap);
 	heap_release(heap);
 }
 
-static inline int
+static inline void
 heap_make_free_page_available(heap_t* heap, uint32_t size_class, page_t* page) {
 	page->size_class = (uint16_t)size_class;
 	page->block_size = global_size_class[size_class].block_size;
@@ -3951,9 +3939,6 @@ heap_make_free_page_available(heap_t* heap, uint32_t size_class, page_t* page) {
 	if (head)
 		head->prev = page;
 	heap->page_available[size_class] = page;
-	if (page->is_decommitted != 0)
-		return page_commit_memory_pages(page);
-	return 0;
 }
 
 //! Find or allocate a span for the given page type with the given size class
@@ -3967,14 +3952,10 @@ heap_get_span(heap_t* heap, page_type_t page_type) {
 	size_t offset = 0;
 	size_t mapped_size = 0;
 	span_t* span = memory_interface_map(SPAN_SIZE, SPAN_SIZE, &offset, &mapped_size);
-#if RPMALLOC_HEAP_STATISTICS
-	heap->stats.mapped_size += mapped_size;
-#endif
 	if (EXPECTED(span != 0)) {
 		rpmalloc_assert(!((uintptr_t)span & (SPAN_SIZE - 1)),
 		                "memory_map returned a block not aligned to the span size");
 		thp_advise(span, SPAN_SIZE, page_type);
-		_rpmalloc_stat_inc_span_map(heap, page_type);
 		uint32_t page_count = 0;
 		uint32_t page_size = 0;
 		if (page_type == PAGE_SMALL) {
@@ -4001,6 +3982,10 @@ heap_get_span(heap_t* heap, page_type_t page_type) {
 				return 0;
 			}
 		}
+#endif
+		_rpmalloc_stat_inc_span_map(heap, page_type);
+#if RPMALLOC_HEAP_STATISTICS
+		heap->stats.mapped_size += mapped_size;
 #endif
 		span->commit_on_demand = (uint32_t)commit_on_demand;
 		uint32_t commit_shift = 0;
@@ -4127,16 +4112,17 @@ heap_get_page_generic(heap_t* heap, uint32_t size_class) {
 
 	// Check if there is a free page
 	if (EXPECTED(page != 0)) {
+		const int recommit = page->is_decommitted;
+		if (recommit && page_commit_memory_pages(heap, page) != 0)
+			return 0;
 		heap->page_free[page_type] = page->next;
 		if (!page->next)
 			heap->page_free_tail[page_type] = 0;
-		int recommit = (page->is_decommitted != 0);
 		if (!recommit) {
 			rpmalloc_assert(heap->page_free_commit_count[page_type] > 0, "Free committed page count out of sync");
 			heap_page_free_commit_dec(heap, page_type);
 		}
-		if (heap_make_free_page_available(heap, size_class, page) != 0)
-			return 0;
+		heap_make_free_page_available(heap, size_class, page);
 		if (recommit && heap_page_free_overflow_other_pending(heap, page_type))
 			heap_page_free_overflow_other(heap, page_type);
 		return page;
@@ -4166,8 +4152,9 @@ heap_get_page_generic(heap_t* heap, uint32_t size_class) {
 	span_t* span = heap_get_span(heap, page_type);
 	if (EXPECTED(span != 0)) {
 		page = span_allocate_page(span);
-		if (!page || (heap_make_free_page_available(page->heap, size_class, page) != 0))
+		if (!page)
 			return 0;
+		heap_make_free_page_available(page->heap, size_class, page);
 		heap_page_commit_check(page->heap, page_type);
 	}
 
@@ -4674,12 +4661,12 @@ heap_reallocate_block(heap_t* heap, void* block, size_t size, size_t old_size, u
 			void* block_start = pointer_offset(span, HUGE_HEADER_SIZE);
 			if (!old_size)
 				old_size = ((size_t)span->page_size * (size_t)span->page_request) - (size_t)pointer_diff(block, span);
-			if ((size < old_size) && (size > LARGE_BLOCK_SIZE_LIMIT)) {
+			if ((size <= old_size) && (size > LARGE_BLOCK_SIZE_LIMIT)) {
 				if (size >= (old_size / 2)) {
 					// Still fits in block, still huge and saves less than half the memory,
 					// never mind trying to save memory, but preserve data if alignment changed
 					if ((block_start != block) && !(flags & RPMALLOC_NO_PRESERVE))
-						memmove(block_start, block, old_size);
+						memmove(block_start, block, size);
 					return block_start;
 				}
 				// Saves at least half the memory and stays huge, shrink in place instead of moving the block,

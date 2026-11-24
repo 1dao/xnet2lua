@@ -243,7 +243,7 @@ rpmalloc_thread_initialize(void);
 RPMALLOC_EXPORT void
 rpmalloc_thread_finalize(void);
 
-//! Perform deferred deallocations pending for the calling thread heap
+//! Process pending cross-thread frees and decommit free pages above the retention threshold.
 RPMALLOC_EXPORT void
 rpmalloc_thread_collect(void);
 
